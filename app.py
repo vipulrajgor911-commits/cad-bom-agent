@@ -10,6 +10,7 @@ from google.genai import types
 
 from bom_engine import (
     DEFAULT_GEMINI_MODEL,
+    OCP_AVAILABLE,
     TEMPLATE_VERSION,
     add_row_to_bom,
     bom_to_dataframe,
@@ -74,18 +75,33 @@ with st.sidebar:
 
     st.divider()
     st.header("Upload CAD / BOM File(s)")
+    if not OCP_AVAILABLE:
+        st.caption(
+            "STEP/STP parsing is disabled in this cloud environment; XML BOM mode is active."
+        )
+
+    allowed_types = ["step", "stp", "xml"] if OCP_AVAILABLE else ["xml"]
+    uploader_label = (
+        "Drop .step, .stp, or .xml files here"
+        if OCP_AVAILABLE
+        else "Drop .xml BOM file here"
+    )
     uploaded_files = (
         st.file_uploader(
-            "Drop .step, .stp, or .xml files here",
-            type=["step", "stp", "xml"],
-            accept_multiple_files=True,
+            uploader_label,
+            type=allowed_types,
+            accept_multiple_files=OCP_AVAILABLE,
         )
         or []
     )
 
-    step_file = next(
-        (f for f in uploaded_files if f.name.lower().endswith((".step", ".stp"))),
-        None,
+    step_file = (
+        next(
+            (f for f in uploaded_files if f.name.lower().endswith((".step", ".stp"))),
+            None,
+        )
+        if OCP_AVAILABLE
+        else None
     )
     xml_file = next(
         (f for f in uploaded_files if f.name.lower().endswith(".xml")),
@@ -93,7 +109,9 @@ with st.sidebar:
     )
 
     if step_file and xml_file:
-        st.success(f"Mode: **STEP + XML Combined**\n- `{step_file.name}`\n- `{xml_file.name}`")
+        st.success(
+            f"Mode: **STEP + XML Combined**\n- `{step_file.name}`\n- `{xml_file.name}`"
+        )
     elif step_file:
         st.info(f"Mode: **STEP Only**\n- `{step_file.name}`")
     elif xml_file:
@@ -447,6 +465,12 @@ if st.session_state.bom_data:
                 except Exception as e:
                     st.error(f"Agent Error: {e}")
 else:
-    st.info(
-        "Drag and drop a `.step`/`.stp` file, an `.xml` file, or both in the sidebar to generate your Universal BOM."
-    )
+    if OCP_AVAILABLE:
+        st.info(
+            "Drag and drop a `.step`/`.stp` file, an `.xml` file, or both in the sidebar to generate your Universal BOM."
+        )
+    else:
+        st.info(
+            "Drag and drop an `.xml` BOM file in the sidebar to generate your Universal BOM (STEP/STP parsing is disabled in this cloud environment)."
+        )
+```[cite: 1, 2]
