@@ -711,4 +711,3 @@ def push_bom_to_zoho_crm(
     if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"Zoho CRM API Error ({resp.status_code}): {data}")
     return data
-```[cite: 2]
