@@ -13,6 +13,7 @@ from bom_engine import (
     DEFAULT_GEMINI_MODEL,
     OCP_AVAILABLE,
     TEMPLATE_VERSION,
+    UNIVERSAL_BOM_COLUMNS,
     add_row_to_bom,
     bom_to_dataframe,
     bom_to_excel_bytes,
@@ -176,33 +177,63 @@ def _render_bom_tree(nodes: list[dict]) -> None:
             st.markdown(f"- {label}")
 
 
+def _clean_supplier_text(val: object) -> str:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return "—"
+    cleaned = str(val).strip()
+    lowered = cleaned.lower()
+    if not cleaned or lowered.startswith(("xml only mode", "step only mode", "step + xml")):
+        return "—"
+    return cleaned
+
+
 def _to_compact_bom_df(df: pd.DataFrame) -> pd.DataFrame:
+    cols = [
+        "ITEM NUMBER",
+        "ITEM NAME",
+        "DESCRIPTION",
+        "QUANTITY",
+        "UNITS",
+        "CATEGORY",
+        "ASSEMBLY PHASE",
+        "SOURCE / SUPPLIER",
+        "UNIT COST",
+        "TOTAL PART COST",
+    ]
     if df.empty:
-        return pd.DataFrame(
-            columns=[
-                "ITEM NUMBER",
-                "ITEM NAME",
-                "DESCRIPTION",
-                "QUANTITY",
-                "UNITS",
-                "CATEGORY",
-                "ASSEMBLY PHASE",
-                "SOURCE / SUPPLIER",
-                "UNIT COST",
-                "TOTAL PART COST",
-            ]
-        )
+        return pd.DataFrame(columns=cols)
 
     def _phase(lvl: object) -> str:
         try:
             n = int(lvl)
             return "Top Level" if n == 0 else f"Level {n}"
         except (TypeError, ValueError):
-            return ""
+            return "—"
 
     qty_series = pd.to_numeric(df.get("total_qty"), errors="coerce")
-    unit_cost_series = pd.Series([None] * len(df), index=df.index, dtype="float64")
-    total_cost_series = pd.Series([None] * len(df), index=df.index, dtype="float64")
+    unit_cost_series = pd.to_numeric(
+        df.get("unit_cost", pd.Series([None] * len(df), index=df.index)),
+        errors="coerce",
+    )
+
+    unit_cost_display = []
+    total_cost_display = []
+    for q, uc in zip(qty_series, unit_cost_series):
+        if pd.notna(uc):
+            unit_cost_display.append(f"{float(uc):.2f}")
+            if pd.notna(q):
+                total_cost_display.append(f"{float(q) * float(uc):.2f}")
+            else:
+                total_cost_display.append("—")
+        else:
+            unit_cost_display.append("—")
+            total_cost_display.append("—")
+
+    supplier_src = (
+        df["supplier_name"]
+        if "supplier_name" in df.columns
+        else pd.Series([None] * len(df), index=df.index)
+    )
 
     return pd.DataFrame(
         {
@@ -213,9 +244,9 @@ def _to_compact_bom_df(df: pd.DataFrame) -> pd.DataFrame:
             "UNITS": df.get("uom", ""),
             "CATEGORY": df.get("item_type", ""),
             "ASSEMBLY PHASE": df.get("level", pd.Series([""] * len(df))).apply(_phase),
-            "SOURCE / SUPPLIER": df.get("ref_designator_supplier_notes", ""),
-            "UNIT COST": unit_cost_series,
-            "TOTAL PART COST": total_cost_series,
+            "SOURCE / SUPPLIER": supplier_src.apply(_clean_supplier_text),
+            "UNIT COST": unit_cost_display,
+            "TOTAL PART COST": total_cost_display,
         }
     )
 
@@ -267,6 +298,8 @@ def _build_agent_tools(mutated_flag: dict):
         material_spec: str = "Unspecified",
         dimensions_mm: str = "",
         unit_weight_g: Optional[float] = None,
+        supplier_name: str = "",
+        unit_cost: Optional[float] = None,
         notes: str = "Added via BOM Agent",
     ) -> str:
         """Add a new component or sub-assembly to the live BOM and recalculate rollups."""
@@ -286,6 +319,8 @@ def _build_agent_tools(mutated_flag: dict):
             material_spec=material_spec,
             dimensions_mm=dimensions_mm or None,
             unit_weight_g=unit_weight_g,
+            supplier_name=supplier_name or None,
+            unit_cost=unit_cost,
             notes=notes,
             include_scrap_in_rollup=include_scrap,
         )
@@ -300,6 +335,8 @@ def _build_agent_tools(mutated_flag: dict):
         qty_per_parent: Optional[float] = None,
         material_spec: Optional[str] = None,
         unit_weight_g: Optional[float] = None,
+        supplier_name: Optional[str] = None,
+        unit_cost: Optional[float] = None,
         procurement_type: Optional[str] = None,
         item_type: Optional[str] = None,
         revision: Optional[str] = None,
@@ -314,6 +351,8 @@ def _build_agent_tools(mutated_flag: dict):
             "qty_per_parent": qty_per_parent,
             "material_spec": material_spec,
             "unit_weight_g": unit_weight_g,
+            "supplier_name": supplier_name,
+            "unit_cost": unit_cost,
             "procurement_type": procurement_type,
             "item_type": item_type,
             "revision": revision,
@@ -402,6 +441,7 @@ if st.session_state.bom_data:
         horizontal=True,
     )
     df = bom_to_dataframe(bom, view_mode=view_mode, indent_display=True)
+    canonical_cols = [c for c in UNIVERSAL_BOM_COLUMNS if c in df.columns]
 
     st.markdown("#### BOM Summary")
     st.dataframe(_to_compact_bom_df(df), use_container_width=True, hide_index=True)
@@ -410,7 +450,7 @@ if st.session_state.bom_data:
         if view_mode == "Multi-Level":
             with st.expander("Hierarchy Tree View", expanded=False):
                 _render_bom_tree(build_bom_tree(bom))
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df[canonical_cols], use_container_width=True, hide_index=True)
 
     with st.expander("Zoho CRM Integration & Export Payload", expanded=False):
         z_col1, z_col2 = st.columns([1, 1])
