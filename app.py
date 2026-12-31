@@ -3,6 +3,7 @@ import os
 import tempfile
 from typing import Optional
 
+import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 from google import genai
@@ -173,6 +174,50 @@ def _render_bom_tree(nodes: list[dict]) -> None:
                 _render_bom_tree(children)
         else:
             st.markdown(f"- {label}")
+
+
+def _to_compact_bom_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(
+            columns=[
+                "ITEM NUMBER",
+                "ITEM NAME",
+                "DESCRIPTION",
+                "QUANTITY",
+                "UNITS",
+                "CATEGORY",
+                "ASSEMBLY PHASE",
+                "SOURCE / SUPPLIER",
+                "UNIT COST",
+                "TOTAL PART COST",
+            ]
+        )
+
+    def _phase(lvl: object) -> str:
+        try:
+            n = int(lvl)
+            return "Top Level" if n == 0 else f"Level {n}"
+        except (TypeError, ValueError):
+            return ""
+
+    qty_series = pd.to_numeric(df.get("total_qty"), errors="coerce")
+    unit_cost_series = pd.Series([None] * len(df), index=df.index, dtype="float64")
+    total_cost_series = pd.Series([None] * len(df), index=df.index, dtype="float64")
+
+    return pd.DataFrame(
+        {
+            "ITEM NUMBER": df.get("item_no", ""),
+            "ITEM NAME": df.get("part_name", ""),
+            "DESCRIPTION": df.get("description", ""),
+            "QUANTITY": qty_series,
+            "UNITS": df.get("uom", ""),
+            "CATEGORY": df.get("item_type", ""),
+            "ASSEMBLY PHASE": df.get("level", pd.Series([""] * len(df))).apply(_phase),
+            "SOURCE / SUPPLIER": df.get("ref_designator_supplier_notes", ""),
+            "UNIT COST": unit_cost_series,
+            "TOTAL PART COST": total_cost_series,
+        }
+    )
 
 
 # --- Backend Processing ---
@@ -358,11 +403,14 @@ if st.session_state.bom_data:
     )
     df = bom_to_dataframe(bom, view_mode=view_mode, indent_display=True)
 
-    if view_mode == "Multi-Level":
-        with st.expander("Hierarchy Tree View", expanded=True):
-            _render_bom_tree(build_bom_tree(bom))
+    st.markdown("#### BOM Summary")
+    st.dataframe(_to_compact_bom_df(df), use_container_width=True, hide_index=True)
 
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    with st.expander("Detailed BOM (19 Columns)", expanded=False):
+        if view_mode == "Multi-Level":
+            with st.expander("Hierarchy Tree View", expanded=False):
+                _render_bom_tree(build_bom_tree(bom))
+        st.dataframe(df, use_container_width=True, hide_index=True)
 
     with st.expander("Zoho CRM Integration & Export Payload", expanded=False):
         z_col1, z_col2 = st.columns([1, 1])
