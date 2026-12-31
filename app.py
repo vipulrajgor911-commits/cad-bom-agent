@@ -90,14 +90,17 @@ with st.sidebar:
         if OCP_AVAILABLE
         else "Drop .xml BOM file here"
     )
-    uploaded_files = (
-        st.file_uploader(
-            uploader_label,
-            type=allowed_types,
-            accept_multiple_files=OCP_AVAILABLE,
-        )
-        or []
+    raw_upload = st.file_uploader(
+        uploader_label,
+        type=allowed_types,
+        accept_multiple_files=OCP_AVAILABLE,
     )
+    if raw_upload is None:
+        uploaded_files = []
+    elif isinstance(raw_upload, list):
+        uploaded_files = raw_upload
+    else:
+        uploaded_files = [raw_upload]
 
     step_file = (
         next(
