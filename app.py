@@ -155,7 +155,7 @@ with st.sidebar:
             help="Paste an active Zoho CRM OAuth token with ZohoCRM.modules.ALL scope.",
         )
 
-st.title(f"{agent_name} — Universal CAD-to-BOM AI Agent")
+st.title(f"{agent_name} - Universal CAD-to-BOM AI Agent")
 st.caption(
     f"Template: `{TEMPLATE_VERSION}` · Multi-Level, Single-Level & Flattened BOMs with live agent editing and Zoho CRM sync."
 )
