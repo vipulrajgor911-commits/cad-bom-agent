@@ -473,4 +473,4 @@ else:
         st.info(
             "Drag and drop an `.xml` BOM file in the sidebar to generate your Universal BOM (STEP/STP parsing is disabled in this cloud environment)."
         )
-```[cite: 1, 2]
+
