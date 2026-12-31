@@ -66,6 +66,19 @@ UNIVERSAL_BOM_COLUMNS = [
     "ref_designator_supplier_notes",
 ]
 
+SUPPLIER_ALIAS_KEYS = (
+    "supplier",
+    "vendor",
+    "lieferant",
+    "manufacturer",
+    "mfg",
+    "mpn",
+    "user_supplier",
+    "user_vendor",
+    "user_lieferant",
+    "user_manufacturer",
+)
+
 
 class UniversalBOMRow(BaseModel):
     item_no: str
@@ -86,12 +99,29 @@ class UniversalBOMRow(BaseModel):
     dimensions_mm: Optional[str] = None
     unit_weight_g: Optional[float] = None
     total_weight_g: Optional[float] = None
+    supplier_name: Optional[str] = None
+    unit_cost: Optional[float] = None
     ref_designator_supplier_notes: Optional[str] = None
 
 
 class MultiLevelBOMOutput(BaseModel):
     top_assembly_name: str
     bom_rows: List[UniversalBOMRow]
+
+
+def _extract_supplier_from_row(row_data: dict) -> Optional[str]:
+    for key, val in row_data.items():
+        if not isinstance(val, str):
+            continue
+        cleaned = val.strip()
+        if not cleaned:
+            continue
+        norm_key = key.strip().lower()
+        if norm_key in SUPPLIER_ALIAS_KEYS or any(
+            alias in norm_key for alias in ("supplier", "vendor", "lieferant", "mfg", "mpn")
+        ):
+            return cleaned
+    return None
 
 
 def parse_epdm_xml(xml_path: str) -> dict:
@@ -117,7 +147,7 @@ def parse_epdm_xml(xml_path: str) -> dict:
         except ValueError:
             row_no = -1
 
-        row_data = {
+        row_data: Dict[str, Any] = {
             "row_no": row_no,
             "document_id": row.attrib.get("document_id"),
             "original_path": raw_path,
@@ -129,6 +159,10 @@ def parse_epdm_xml(xml_path: str) -> dict:
                 continue
             col_name = col_map.get(col_no, f"col_{col_no}")
             row_data[col_name] = cell.attrib.get("value", "").strip()
+
+        extracted_supplier = _extract_supplier_from_row(row_data)
+        if extracted_supplier:
+            row_data["supplier_name"] = extracted_supplier
 
         if base_name:
             xml_parts[base_name] = row_data
@@ -242,11 +276,21 @@ def _item_sort_key(item_no: str) -> tuple:
     return tuple(parts)
 
 
+def _sanitize_supplier_value(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    cleaned = val.strip()
+    lowered = cleaned.lower()
+    if not cleaned or lowered.startswith(("xml only mode", "step only mode", "step + xml")):
+        return None
+    return cleaned
+
+
 def reconcile_universal_bom(
     bom: MultiLevelBOMOutput,
     include_scrap_in_rollup: bool = False,
 ) -> MultiLevelBOMOutput:
-    """Deterministically reconcile hierarchy depth, total_qty, and total_weight_g."""
+    """Deterministically reconcile hierarchy depth, total_qty, total_weight_g, and supplier/cost fields."""
     rows = [r.model_copy() for r in bom.bom_rows]
     rows.sort(key=lambda r: _item_sort_key(r.item_no))
 
@@ -278,6 +322,10 @@ def reconcile_universal_bom(
             r.total_weight_g = round(float(r.unit_weight_g) * r.total_qty, 2)
         else:
             r.total_weight_g = None
+
+        r.supplier_name = _sanitize_supplier_value(r.supplier_name)
+        if r.unit_cost is not None:
+            r.unit_cost = round(max(0.0, float(r.unit_cost)), 2)
 
         item_to_total[r.item_no] = r.total_qty
         item_to_part_no[r.item_no] = r.part_number
@@ -328,6 +376,7 @@ def generate_indented_bom(
     You are a Senior Manufacturing, PLM & CAD Data Engineer.
     Produce a universal Multi-Level BOM adhering strictly to these 19 canonical columns:
     {", ".join(UNIVERSAL_BOM_COLUMNS)}
+    Also populate `supplier_name` and `unit_cost` when present in the source data.
 
     Rules:
     1. Exclude the root top-level assembly from `bom_rows` and set `top_assembly_name`.
@@ -336,8 +385,8 @@ def generate_indented_bom(
     4. Normalize `item_type` to one of: Assembly, Sub-Assembly, Manufactured, Purchased, Fastener, Raw Material, Consumable, PCB/Electronic.
     5. Normalize `procurement_type` to one of: MAKE, BUY, SUBCONTRACT, PHANTOM.
     6. Normalize `uom` to one of: EA, MM, M, KG, G, L, SET, ROLL.
-    7. Map XML/PDM aliases cleanly (Artikelnummer/PartNo -> part_number, Bezeichnung1 -> part_name, Menge -> qty_per_parent, USER_Material -> material_spec, USER_Gewicht -> unit_weight_g, Rev/Revision -> revision).
-    8. Put reference designators, supplier/MPN, lead times, missing specs, STEP warnings, and STEP vs. XML discrepancies into `ref_designator_supplier_notes`.
+    7. Map XML/PDM aliases cleanly (Artikelnummer/PartNo -> part_number, Bezeichnung1 -> part_name, Menge -> qty_per_parent, USER_Material -> material_spec, USER_Gewicht -> unit_weight_g, Rev/Revision -> revision, Lieferant/Supplier/Vendor/MPN -> supplier_name).
+    8. Never put ingestion mode labels ("XML Only mode", "STEP Only", CAD configuration names, or diagnostics) into `supplier_name`. Use `null` if no supplier/vendor is explicitly stated. Keep `ref_designator_supplier_notes` strictly for reference designators or concise engineering notes.
     """
 
     active_model = model_name or DEFAULT_GEMINI_MODEL
@@ -356,6 +405,17 @@ def generate_indented_bom(
         raise RuntimeError("Gemini returned an empty response while generating the BOM.")
 
     raw_bom = MultiLevelBOMOutput.model_validate_json(response.text)
+
+    # Preserve XML-extracted supplier names when the model leaves them blank
+    if xml_lookup:
+        for row in raw_bom.bom_rows:
+            if not _sanitize_supplier_value(row.supplier_name):
+                lookup = xml_lookup.get(row.part_name.strip().lower()) or xml_lookup.get(
+                    row.part_number.strip().lower()
+                )
+                if lookup and lookup.get("supplier_name"):
+                    row.supplier_name = lookup["supplier_name"]
+
     bom_output = reconcile_universal_bom(
         raw_bom, include_scrap_in_rollup=include_scrap_in_rollup
     )
@@ -386,12 +446,14 @@ def bom_to_dataframe(
     view_mode: str = "Multi-Level",
     indent_display: bool = True,
 ) -> pd.DataFrame:
+    extra_cols = ["supplier_name", "unit_cost"]
+    all_cols = UNIVERSAL_BOM_COLUMNS + extra_cols
     if not bom.bom_rows:
-        return pd.DataFrame(columns=UNIVERSAL_BOM_COLUMNS)
+        return pd.DataFrame(columns=all_cols)
 
     if view_mode == "Single-Level":
         rows = [r.model_dump() for r in bom.bom_rows if r.level == 0]
-        return pd.DataFrame(rows, columns=UNIVERSAL_BOM_COLUMNS)
+        return pd.DataFrame(rows, columns=all_cols)
 
     if view_mode == "Flattened":
         grouped: Dict[str, Dict[str, Any]] = {}
@@ -421,6 +483,8 @@ def bom_to_dataframe(
                     "total_weight_g": round((r.unit_weight_g or 0.0) * r.total_qty, 2)
                     if r.unit_weight_g is not None
                     else None,
+                    "supplier_name": r.supplier_name,
+                    "unit_cost": r.unit_cost,
                     "ref_designator_supplier_notes": r.ref_designator_supplier_notes,
                 }
             else:
@@ -429,13 +493,17 @@ def bom_to_dataframe(
                 g["qty_per_parent"] = g["total_qty"]
                 if g["unit_weight_g"] is not None:
                     g["total_weight_g"] = round(g["unit_weight_g"] * g["total_qty"], 2)
+                if not g.get("supplier_name") and r.supplier_name:
+                    g["supplier_name"] = r.supplier_name
+                if g.get("unit_cost") is None and r.unit_cost is not None:
+                    g["unit_cost"] = r.unit_cost
                 if r.ref_designator_supplier_notes:
                     existing = g.get("ref_designator_supplier_notes") or ""
                     if r.ref_designator_supplier_notes not in existing:
                         g["ref_designator_supplier_notes"] = (
                             f"{existing} | {r.ref_designator_supplier_notes}".strip(" |")
                         )
-        return pd.DataFrame(list(grouped.values()), columns=UNIVERSAL_BOM_COLUMNS)
+        return pd.DataFrame(list(grouped.values()), columns=all_cols)
 
     rows = []
     for r in bom.bom_rows:
@@ -444,7 +512,7 @@ def bom_to_dataframe(
             prefix = "    " * r.level + "↳ "
             row_dict["part_name"] = f"{prefix}{r.part_name}"
         rows.append(row_dict)
-    return pd.DataFrame(rows, columns=UNIVERSAL_BOM_COLUMNS)
+    return pd.DataFrame(rows, columns=all_cols)
 
 
 def bom_to_excel_bytes(bom: MultiLevelBOMOutput, source_mode: str = "N/A") -> bytes:
@@ -462,7 +530,8 @@ def bom_to_excel_bytes(bom: MultiLevelBOMOutput, source_mode: str = "N/A") -> by
         ]
 
         for mode, sheet_name, indent_flag in sheets:
-            df = bom_to_dataframe(bom, view_mode=mode, indent_display=indent_flag)
+            full_df = bom_to_dataframe(bom, view_mode=mode, indent_display=indent_flag)
+            df = full_df[UNIVERSAL_BOM_COLUMNS]
             df.to_excel(writer, index=False, sheet_name=sheet_name, startrow=3)
             ws = writer.sheets[sheet_name]
 
@@ -522,6 +591,8 @@ def add_row_to_bom(
     material_spec: str = "Unspecified",
     dimensions_mm: Optional[str] = None,
     unit_weight_g: Optional[float] = None,
+    supplier_name: Optional[str] = None,
+    unit_cost: Optional[float] = None,
     notes: str = "Added via BOM Agent",
     include_scrap_in_rollup: bool = False,
 ) -> tuple[MultiLevelBOMOutput, str]:
@@ -569,6 +640,8 @@ def add_row_to_bom(
         material_spec=material_spec,
         dimensions_mm=dimensions_mm,
         unit_weight_g=unit_weight_g,
+        supplier_name=_sanitize_supplier_value(supplier_name),
+        unit_cost=unit_cost,
         ref_designator_supplier_notes=notes,
     )
     rows.append(new_row)
@@ -604,11 +677,15 @@ def update_row_in_bom(
         "material_spec",
         "dimensions_mm",
         "unit_weight_g",
+        "supplier_name",
+        "unit_cost",
         "ref_designator_supplier_notes",
     }
     applied = []
     for k, v in updates.items():
         if k in allowed_fields and v is not None:
+            if k == "supplier_name":
+                v = _sanitize_supplier_value(str(v))
             setattr(target, k, v)
             applied.append(f"{k}={v}")
 
@@ -672,6 +749,8 @@ def build_zoho_crm_payload(
                 "Dimensions_MM": r.dimensions_mm or "",
                 "Unit_Weight_G": r.unit_weight_g,
                 "Total_Weight_G": r.total_weight_g,
+                "Supplier_Name": r.supplier_name or "",
+                "Unit_Cost": r.unit_cost,
                 "Notes": r.ref_designator_supplier_notes or "",
             }
         )
