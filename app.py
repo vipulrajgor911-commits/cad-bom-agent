@@ -27,6 +27,26 @@ load_dotenv()
 
 st.set_page_config(page_title="Universal CAD-to-BOM AI Agent", layout="wide")
 
+
+def _get_secret_or_env(key: str, default: str = "") -> str:
+    try:
+        if key in st.secrets:
+            val = str(st.secrets[key]).strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    return os.getenv(key, default).strip()
+
+
+gemini_api_key = _get_secret_or_env("GEMINI_API_KEY", "")
+if gemini_api_key:
+    os.environ["GEMINI_API_KEY"] = gemini_api_key
+
+model_name = (
+    _get_secret_or_env("GEMINI_MODEL", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL
+)
+
 # --- Session State ---
 if "bom_data" not in st.session_state:
     st.session_state.bom_data = None
@@ -39,7 +59,7 @@ if "chat_history" not in st.session_state:
 
 # --- Sidebar ---
 with st.sidebar:
-    st.header("Agent & Model Setup")
+    st.header("Agent Setup")
     agent_name = st.text_input("Agent Name", value="Forge").strip() or "Forge"
 
     response_style = st.selectbox(
@@ -48,30 +68,14 @@ with st.sidebar:
         index=0,
     )
 
-    env_key = os.getenv("GEMINI_API_KEY", "")
-    api_key_input = st.text_input(
-        "Gemini API Key",
-        value=env_key,
-        type="password",
-        help="Enter your Gemini API Key from Google AI Studio",
-    )
-    if api_key_input:
-        os.environ["GEMINI_API_KEY"] = api_key_input
-
-    model_name = (
-        st.text_input(
-            "Gemini Model",
-            value=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
-            help="Default: gemini-3.5-flash-lite",
-        ).strip()
-        or DEFAULT_GEMINI_MODEL
-    )
-
     include_scrap = st.checkbox(
         "Include scrap_pct in total_qty rollup",
         value=False,
         help="Enable for MBOM/Costing rollups; keep off for strict EBOM counts.",
     )
+
+    if not gemini_api_key:
+        st.warning("`GEMINI_API_KEY` is not set in Streamlit Secrets or environment.")
 
     st.divider()
     st.header("Upload CAD / BOM File(s)")
@@ -121,7 +125,7 @@ with st.sidebar:
     process_btn = st.button(
         "Generate Universal BOM",
         type="primary",
-        disabled=not (has_valid_file and api_key_input),
+        disabled=not (has_valid_file and bool(gemini_api_key)),
         use_container_width=True,
     )
 
@@ -141,7 +145,7 @@ with st.sidebar:
         zoho_subform = st.text_input("Subform API Name", value="BOM_Line_Items")
         zoho_token = st.text_input(
             "Zoho OAuth Access Token",
-            value=os.getenv("ZOHO_CRM_ACCESS_TOKEN", ""),
+            value=_get_secret_or_env("ZOHO_CRM_ACCESS_TOKEN", ""),
             type="password",
             help="Paste an active Zoho CRM OAuth token with ZohoCRM.modules.ALL scope.",
         )
@@ -406,7 +410,7 @@ if st.session_state.bom_data:
         with st.chat_message("assistant"):
             with st.spinner(f"{agent_name} is working..."):
                 try:
-                    client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+                    client = genai.Client(api_key=gemini_api_key)
                     mutated_flag = {"changed": False}
                     tools = _build_agent_tools(mutated_flag)
 
@@ -473,4 +477,3 @@ else:
         st.info(
             "Drag and drop an `.xml` BOM file in the sidebar to generate your Universal BOM (STEP/STP parsing is disabled in this cloud environment)."
         )
-
