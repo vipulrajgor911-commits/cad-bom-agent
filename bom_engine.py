@@ -6,21 +6,38 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+import requests
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel
 
-# OpenCascade (OCP) imports
-from OCP.Bnd import Bnd_Box
-from OCP.BRepBndLib import BRepBndLib
-from OCP.IFSelect import IFSelect_RetDone
-from OCP.STEPCAFControl import STEPCAFControl_Reader
-from OCP.TDataStd import TDataStd_Name
-from OCP.TDF import TDF_ChildIterator, TDF_Label
-from OCP.TDocStd import TDocStd_Document
-from OCP.XCAFDoc import XCAFDoc_DocumentTool
+# OpenCascade (OCP) imports — guarded so Streamlit Cloud can still boot for XML BOMs
+try:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDF import TDF_ChildIterator, TDF_Label
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+
+    OCP_AVAILABLE = True
+    OCP_IMPORT_ERROR: Optional[Exception] = None
+except ImportError as exc:
+    Bnd_Box = None  # type: ignore[assignment]
+    BRepBndLib = None  # type: ignore[assignment]
+    IFSelect_RetDone = None  # type: ignore[assignment]
+    STEPCAFControl_Reader = None  # type: ignore[assignment]
+    TDataStd_Name = None  # type: ignore[assignment]
+    TDF_ChildIterator = None  # type: ignore[assignment]
+    TDF_Label = None  # type: ignore[assignment]
+    TDocStd_Document = None  # type: ignore[assignment]
+    XCAFDoc_DocumentTool = None  # type: ignore[assignment]
+    OCP_AVAILABLE = False
+    OCP_IMPORT_ERROR = exc
 
 load_dotenv()
 
@@ -119,6 +136,13 @@ def parse_epdm_xml(xml_path: str) -> dict:
 
 
 def parse_step_hierarchy(step_path: str, xml_lookup: dict) -> tuple[list, list[str]]:
+    if not OCP_AVAILABLE:
+        raise RuntimeError(
+            "STEP/STP parsing is unavailable in this environment because OpenCascade (OCP) "
+            f"could not be imported ({OCP_IMPORT_ERROR}). Upload an .xml BOM file here, "
+            "or parse STEP files locally/in a container with libGL.so.1."
+        )
+
     warnings: list[str] = []
     doc = TDocStd_Document("MDTV-XCAF")
     reader = STEPCAFControl_Reader()
@@ -413,7 +437,6 @@ def bom_to_dataframe(
                         )
         return pd.DataFrame(list(grouped.values()), columns=UNIVERSAL_BOM_COLUMNS)
 
-    # Multi-Level (default)
     rows = []
     for r in bom.bom_rows:
         row_dict = r.model_dump()
@@ -481,8 +504,6 @@ def bom_to_excel_bytes(bom: MultiLevelBOMOutput, source_mode: str = "N/A") -> by
         pd.DataFrame(legend_rows).to_excel(writer, index=False, sheet_name="Template_Legend")
 
     return buffer.getvalue()
-
-import requests
 
 
 def add_row_to_bom(
@@ -683,7 +704,10 @@ def push_bom_to_zoho_crm(
     }
     payload = build_zoho_crm_payload(bom, subform_api_name=subform_api_name)
     resp = requests.post(url, headers=headers, json=payload, timeout=20)
-    data = resp.json() if resp.content else {}
+    try:
+        data = resp.json() if resp.content else {}
+    except ValueError:
+        data = {"raw": resp.text}
     if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"Zoho CRM API Error ({resp.status_code}): {data}")
     return data
